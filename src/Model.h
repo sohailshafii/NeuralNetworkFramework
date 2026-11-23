@@ -12,6 +12,10 @@ public:
         GradientDescent, Momentum, Adam
     };
     
+    enum class ActivationType {
+        Sigmoid, ReLU
+    };
+    
     typedef struct ModelParams {
         float learningRate = 0.0007f;
         unsigned int miniBatchSize = 64;
@@ -42,6 +46,9 @@ public:
         // flattened weights matrix and biases vector
         std::vector<float> weights;
         std::vector<float> biases;
+        std::vector<float> output;
+        std::vector<float> activation;
+        unsigned int numBatches;
     } LayerInfo;
     
     const std::vector<LayerInfo>& GetLayers() const { return layers; }
@@ -55,6 +62,22 @@ private:
         std::vector<float> miniBatchY;
     } MiniBatch;
     
+    void LModelForward(const std::vector<float>& batchX,
+                       const ModelParams& modelParams,
+                       bool parallel);
+    void LinearActivationForward(unsigned int inputDim,
+                                 unsigned int outputDim,
+                                 const float* input,
+                                 ActivationType activationType,
+                                 LayerInfo& outputLayer,
+                                 bool parallel);
+    
+    void LinearForward(unsigned int inputDim,
+                       unsigned int outputDim,
+                       const float* input,
+                       LayerInfo& outputLayer,
+                       bool parallel);
+
     void CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
                                  std::vector<MiniBatch>& miniBatches,
                                  ThreadPool& threadPool,
@@ -62,7 +85,8 @@ private:
                                  bool parallel,
                                  unsigned int seed = 0);
     
-    void InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed, bool parallel);
+    void InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed, bool parallel,
+                                    size_t numBatches);
     
     friend class ModelTestsFixture;
 };

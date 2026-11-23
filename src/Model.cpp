@@ -19,29 +19,28 @@ Model::Model(unsigned int numInputFeatures, const std::vector<unsigned int>& num
     this->numUnitsPerLayer = numUnitsPerLayer;
     
     size_t numLayers = numUnitsPerLayer.size();
-    layers.resize(numLayers);
-    layers[0].weights.resize(numUnitsPerLayer[0] * numInputFeatures);
-    layers[0].biases.resize(numUnitsPerLayer[0]);
+    this->layers.resize(numLayers);
+    this->layers[0].weights.resize(numUnitsPerLayer[0] * numInputFeatures);
+    this->layers[0].biases.resize(numUnitsPerLayer[0]);
     // L0 x num_features
     for (size_t i = 1; i < numLayers; i++) {
         // L(i) x L(i - 1). Multiplies by input layer and produces
         // output layer.
-        layers[i].weights.resize(numUnitsPerLayer[i] * numUnitsPerLayer[i - 1]);
-        layers[i].biases.resize(numUnitsPerLayer[i]);
-    }    
+        this->layers[i].weights.resize(numUnitsPerLayer[i] * numUnitsPerLayer[i - 1]);
+        this->layers[i].biases.resize(numUnitsPerLayer[i]);
+    }
 }
 
 void Model::Train(const ImagesLoader& imagesLoader,
                   ThreadPool& threadPool,
                   const ModelParams& modelParams,
                   bool parallel, unsigned int seed) {
-    InitializeWeightsAndBiases(threadPool, seed, parallel);
+    InitializeWeightsAndBiases(threadPool, seed, parallel, modelParams.miniBatchSize);
     
     ModelParams currentParams = modelParams;
     std::vector<float> costs;
     // adam update counter
     unsigned int t = 0;
-    // TODO: seed for minibatches
     // number of training examples -- get from images loader
     unsigned long m = imagesLoader.GetNumImages();
     
@@ -96,6 +95,98 @@ void Model::Train(const ImagesLoader& imagesLoader,
     // TODO: set params and final cost
 }
 
+void Model::LModelForward(const std::vector<float>& batchX,
+                          const ModelParams& modelParams,
+                          bool parallel) {
+    size_t numLayers = layers.size();
+    
+    // each batch (X) is num_parameters x num_samples_per_batch
+    // per layer:
+    // a) the weight dimension would be num_output_dim x num_input_dim
+    // b) b is num_input_dim
+    // output dimension for activation would be num_output_dim x num_samples (num batches here)
+    
+    for (size_t layerIndex = 0; layerIndex < numLayers; layerIndex++) {
+        LinearActivationForward(layerIndex == 0 ? this->numInputFeatures :
+                                this->numUnitsPerLayer[layerIndex-1],
+                                this->numUnitsPerLayer[layerIndex],
+                                layerIndex == 0 ? batchX.data() : layers[layerIndex - 1].output.data(),
+                                Model::ActivationType::ReLU,
+                                this->layers[layerIndex],
+                                parallel);
+    }
+}
+
+void Model::LinearActivationForward(unsigned int inputDim,
+                                    unsigned int outputDim,
+                                    const float* input,
+                                    ActivationType activationType,
+                                    LayerInfo& outputLayer,
+                                    bool parallel) {
+    LinearForward(inputDim, outputDim, input, outputLayer, parallel);
+    
+    // output dims would be output_dims x num_batch_samples
+    std::function<float(float)> activation;
+    if (activationType == ActivationType::Sigmoid) {
+        activation = [](float input) {
+            return 1.0f / (1.0f + std::exp(-input));
+        };
+    } else {
+        activation = [](float input) {
+            return std::max(0.0f, input);
+        };
+    }
+    
+    if (parallel) {
+        // TODO
+    }
+    else {
+        unsigned int numValuesOut = inputDim * outputDim;
+        for (unsigned int i = 0; i < numValuesOut; i++) {
+            outputLayer.activation[i] = activation(outputLayer.output[i]);
+        }
+    }
+}
+
+void Model::LinearForward(unsigned int inputDim,
+                          unsigned int outputDim,
+                          const float* input,
+                          LayerInfo& outputLayer,
+                          bool parallel) {
+    // Computes W*X + b
+    // input is input_dims x num_batch_samples
+    // weights are ouput_dims x input_dims, biases are output_dims x 1
+    // output dims would be output_dims x num_batch_samples
+    
+    unsigned int numBatches = outputLayer.numBatches;
+    // assume row order
+    if (parallel) {
+        // TODO
+    }
+    else {
+        // rows for output
+        for (unsigned int outIndex = 0; outIndex < outputDim; outIndex++) {
+            // columns for output
+            for (unsigned int batchIndex = 0; batchIndex < numBatches; batchIndex++) {
+                float total = 0.0f;
+                // when computing output, go along input dimension
+                for (unsigned int inIndex = 0; inIndex < inputDim; inIndex++) {
+                    total +=
+                        // weights: go across a row of weights, as a function of input index
+                        // the row is picked by out index
+                        outputLayer.weights[outIndex * inputDim + inIndex] *
+                        // go down a column of input, by skipping rows, each of size batch
+                        // go down as a function of input index
+                        input[inIndex * numBatches + batchIndex];
+                    total += outputLayer.biases[inIndex];
+                }
+                // set final output
+                outputLayer.output[outIndex * numBatches + batchIndex] = total;
+            }
+        }
+    }
+}
+
 void Model::CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
                                     std::vector<MiniBatch>& miniBatches,
                                     ThreadPool& threadPool,
@@ -104,8 +195,9 @@ void Model::CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
                                     unsigned int seed) {
     miniBatches.clear();
     
-    size_t m = imagesLoader.GetNumImages();
-    std::vector<size_t> samplesPerm(m);
+    // split images into batches
+    size_t numImages = imagesLoader.GetNumImages();
+    std::vector<size_t> samplesPerm(numImages);
     // for from 0 to samples.end()-1
     std::iota(samplesPerm.begin(), samplesPerm.end(), 0u);
     // shuffle them using a seed
@@ -113,39 +205,41 @@ void Model::CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
     std::shuffle(samplesPerm.begin(), samplesPerm.end(), randGen);
     
     // create re-usable chunks to store features, and also output chunks.
-    unsigned int numFeatures = imagesLoader.GetNumberOfFeaturesPerImage();
+    unsigned int numFeaturesPerImage = imagesLoader.GetNumberOfFeaturesPerImage();
     // a portion of the data will be complete, while remaining will need to set up manually
-    size_t numCompleteMiniBatches = floor(m / miniBatchSize);
+    size_t numCompleteMiniBatches = floor(numImages / miniBatchSize);
     const auto& originalYValues = imagesLoader.GetYValues();
     const auto& originalXValues = imagesLoader.GetData();
     
     miniBatches.resize(numCompleteMiniBatches);
     if (parallel) {
         auto batchWorker = [&originalXValues, &originalYValues, &miniBatches,
-                            &samplesPerm, numFeatures, miniBatchSize]
+                            &samplesPerm, numFeaturesPerImage, miniBatchSize]
                             (size_t batchBeginIndex, size_t batchEndIndex) {
-            size_t samplesPerBatch = numFeatures * miniBatchSize;
-            std::vector<float> featureBatch(samplesPerBatch);
+            size_t featuresPerBatch = numFeaturesPerImage * miniBatchSize;
+            std::vector<float> featureBatch(featuresPerBatch);
             std::vector<float> outputBatch(miniBatchSize);
             
-            size_t featSampleSizeBytes = numFeatures * sizeof(float);
+            size_t featSampleSizeBytes = numFeaturesPerImage * sizeof(float);
+            // we split up the data into batches, so go through each one
             for (size_t batchIndex = batchBeginIndex; batchIndex < batchEndIndex; batchIndex++) {
-                // loop through samples in batch
                 size_t batchSampleBeginIndex = batchIndex * miniBatchSize;
                 size_t batchSampleEndIndex = batchSampleBeginIndex + miniBatchSize;
                 
+                // for each batch, go through each sample (i.e. image) -- each batch contains multiple images
                 for (size_t batchSampleI = batchSampleBeginIndex; batchSampleI < batchSampleEndIndex;
                      batchSampleI++) {
                     // key: apply perm!
                     size_t permIndex = samplesPerm[batchSampleI];
-                    size_t currFeatureOffset = permIndex * numFeatures;
+                    size_t sourceFeatureOffset = permIndex * numFeaturesPerImage;
                     
-                    size_t offsetOutSampleBatch = (batchSampleI - batchSampleBeginIndex) * numFeatures;
-                    size_t offsetOutBatch = (batchSampleI - batchSampleBeginIndex);
-                    memcpy(featureBatch.data() + offsetOutSampleBatch,
-                           originalXValues.data() + currFeatureOffset,
+                    // each sample needs to know how far it is in a batch
+                    size_t featureBatchOffset = (batchSampleI - batchSampleBeginIndex) * numFeaturesPerImage;
+                    size_t outputBatchOffset = (batchSampleI - batchSampleBeginIndex);
+                    memcpy(featureBatch.data() + featureBatchOffset,
+                           originalXValues.data() + sourceFeatureOffset,
                            featSampleSizeBytes);
-                    memcpy(outputBatch.data() + offsetOutBatch,
+                    memcpy(outputBatch.data() + outputBatchOffset,
                            originalYValues.data() + permIndex,
                            sizeof(float));
                 }
@@ -156,28 +250,30 @@ void Model::CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
         threadPool.ParallelFor(numCompleteMiniBatches, batchWorker);
     }
     else {
-        size_t samplesPerBatch = numFeatures * miniBatchSize;
-        std::vector<float> featureBatch(samplesPerBatch);
+        size_t featuresPerBatch = numFeaturesPerImage * miniBatchSize;
+        std::vector<float> featureBatch(featuresPerBatch);
         std::vector<float> outputBatch(miniBatchSize);
         
-        size_t featSampleSizeBytes = numFeatures * sizeof(float);
+        size_t imageSizeBytes = numFeaturesPerImage * sizeof(float);
+        // we split up the data into batches, so go through each one
         for (size_t batchIndex = 0; batchIndex < numCompleteMiniBatches; batchIndex++) {
-            // loop through samples in batch
             size_t batchSampleBeginIndex = batchIndex * miniBatchSize;
             size_t batchSampleEndIndex = batchSampleBeginIndex + miniBatchSize;
             
+            // for each batch, go through each sample (i.e. image) -- each batch contains multiple images
             for (size_t batchSampleI = batchSampleBeginIndex; batchSampleI < batchSampleEndIndex;
                  batchSampleI++) {
                 // key: apply perm!
                 size_t permIndex = samplesPerm[batchSampleI];
-                size_t currFeatureOffset = permIndex * numFeatures;
+                size_t sourceFeatureOffset = permIndex * numFeaturesPerImage;
                 
-                size_t offsetOutSampleBatch = (batchSampleI - batchSampleBeginIndex) * numFeatures;
-                size_t offsetOutBatch = (batchSampleI - batchSampleBeginIndex);
-                memcpy(featureBatch.data() + offsetOutSampleBatch,
-                       originalXValues.data() + currFeatureOffset,
-                       featSampleSizeBytes);
-                memcpy(outputBatch.data() + offsetOutBatch,
+                // each sample needs to know how far it is in a batch
+                size_t featureBatchOffset = (batchSampleI - batchSampleBeginIndex) * numFeaturesPerImage;
+                size_t outputBatchOffset = (batchSampleI - batchSampleBeginIndex);
+                memcpy(featureBatch.data() + featureBatchOffset,
+                       originalXValues.data() + sourceFeatureOffset,
+                       imageSizeBytes);
+                memcpy(outputBatch.data() + outputBatchOffset,
                        originalYValues.data() + permIndex,
                        sizeof(float));
             }
@@ -187,23 +283,29 @@ void Model::CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
     }
     
     // handling case where last minibatch is incomplete
-    if (m % miniBatchSize != 0) {
-        size_t lastFeatureOffset = numCompleteMiniBatches * numFeatures * miniBatchSize;
+    if (numImages % miniBatchSize != 0) {
+        size_t lastFeatureOffset = numCompleteMiniBatches * numFeaturesPerImage * miniBatchSize;
         size_t lastOutputOffset = numCompleteMiniBatches * miniBatchSize;
-        size_t numRemainingSamples = m - lastOutputOffset;
-        std::vector<float> lastFeatChunk(numFeatures * numRemainingSamples);
+        size_t numRemainingSamples = numImages - lastOutputOffset;
+        std::vector<float> lastFeatChunk(numFeaturesPerImage * numRemainingSamples);
         std::vector<float> lastOutputChunk(numRemainingSamples);
         memcpy(lastFeatChunk.data(), originalXValues.data() + lastFeatureOffset,
-               numFeatures * numRemainingSamples * sizeof(float));
+               numFeaturesPerImage * numRemainingSamples * sizeof(float));
         memcpy(lastOutputChunk.data(), originalYValues.data() + lastOutputOffset,
                numRemainingSamples * sizeof(float));
         miniBatches.emplace_back(MiniBatch{lastFeatChunk, lastOutputChunk});
     }
 }
 
-void Model::InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed, bool parallel) {
+void Model::InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed, bool parallel,
+                                       size_t numBatches) {
     size_t numLayers = numUnitsPerLayer.size();
     
+    for (size_t i = 0; i < numLayers; i++) {
+        this->layers[i].output.resize(numBatches * this->numUnitsPerLayer[i]);
+        this->layers[i].activation.resize(numBatches * this->numUnitsPerLayer[i]);
+    }
+
     for (size_t i = 0; i < numLayers; i++) {
         // He initialization: normal noise scaled by sqrt(2 / fanIn), which keeps
         // the activation variance roughly steady as it passes through the layers.
