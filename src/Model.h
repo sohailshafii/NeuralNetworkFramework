@@ -16,6 +16,11 @@ public:
         Sigmoid, ReLU
     };
     
+    typedef struct LayerProperties {
+        unsigned int numUnits;
+        ActivationType activationType;
+    } LayerProperties;
+    
     typedef struct ModelParams {
         float learningRate = 0.0007f;
         unsigned int miniBatchSize = 64;
@@ -34,7 +39,7 @@ public:
     } ModelParams;
     
     static constexpr unsigned int defaultSeed = 42;
-    Model(unsigned int numInputFeatures, const std::vector<unsigned int>& numUnits);
+    Model(unsigned int numInputFeatures, const std::vector<LayerProperties>& layerProperties);
     
     void Train(const ImagesLoader& imagesLoader,
                ThreadPool& threadPool,
@@ -49,12 +54,13 @@ public:
         std::vector<float> output;
         std::vector<float> activation;
         unsigned int numBatches;
+        unsigned int numUnits;
+        ActivationType activationType;
     } LayerInfo;
     
     const std::vector<LayerInfo>& GetLayers() const { return layers; }
 private:
     unsigned int numInputFeatures;
-    std::vector<unsigned int> numUnitsPerLayer;
     std::vector<LayerInfo> layers;
     
     typedef struct MiniBatch {

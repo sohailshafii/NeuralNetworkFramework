@@ -13,6 +13,7 @@
 class ModelTestsFixture : public ::testing::Test {
 protected:
     std::shared_ptr<ImagesLoader> trainingImages;
+    std::shared_ptr<Model> modelInstance;
 
     void SetUp() override {
         std::filesystem::path folder = std::filesystem::temp_directory_path() /
@@ -46,6 +47,16 @@ protected:
         ThreadPool pool(4);
         trainingImages = std::make_shared<ImagesLoader>(positiveLabel, folder.string(), pool, true);
         std::filesystem::remove_all(folder);
+        
+        // layer 0 is large enough to span several chunks; the rest are small.
+        const unsigned int numInputFeatures = trainingImages->GetNumberOfFeaturesPerImage();
+        const std::vector<Model::LayerProperties> layerInfos = {
+            {20, Model::ActivationType::Sigmoid},
+            {7, Model::ActivationType::Sigmoid},
+            {5, Model::ActivationType::Sigmoid},
+            {1, Model::ActivationType::ReLU}
+        };
+        modelInstance = std::make_shared<Model>(numInputFeatures, layerInfos);
     }
     
     void CreateRandomMiniBatches(Model& model,
@@ -67,6 +78,16 @@ protected:
             memcpy(batchesY[i].data(), miniBatches[i].miniBatchY.data(),
                    miniBatches[i].miniBatchY.size() * sizeof(float));
         }
+        
+    }
+    
+    void DoLinearForward(unsigned int numInputSamples, unsigned int numOutputLayer,
+                         float* data, Model::LayerInfo& layerInfo, bool parallel) {
+        modelInstance->LinearForward(numInputSamples,
+                                     numOutputLayer,
+                                     data,
+                                     layerInfo,
+                                     false);
     }
 
     void TearDown() override {
@@ -75,12 +96,6 @@ protected:
 
 TEST_F(ModelTestsFixture, ParallelBatchesMatchesSerial) {
     ThreadPool pool(4);
-    // layer 0 is large enough to span several chunks; the rest are small.
-    const unsigned int numInputFeatures = 12288;
-    const std::vector<unsigned int> numUnitsPerLayer = {20, 7, 5, 1};
-    const std::vector<float> noData;
-
-    Model serial(numInputFeatures, numUnitsPerLayer);
     
     Model::ModelParams modelParams {
        .learningRate = 0.0007f,
@@ -115,9 +130,9 @@ TEST_F(ModelTestsFixture, ParallelBatchesMatchesSerial) {
      unsigned int seed)*/
     std::vector<std::vector<float>> miniBatchesSamplesSerial, miniBatchesOutSerial;
     std::vector<std::vector<float>> miniBatchesSamplesParallel, minBatchesOutParallel;
-    CreateRandomMiniBatches(serial, miniBatchesSamplesSerial,
+    CreateRandomMiniBatches(*modelInstance, miniBatchesSamplesSerial,
                             miniBatchesOutSerial, pool, 64, false, 42);
-    CreateRandomMiniBatches(serial, miniBatchesSamplesParallel,
+    CreateRandomMiniBatches(*modelInstance, miniBatchesSamplesParallel,
                             minBatchesOutParallel, pool, 64, true, 42);
     
     size_t numTotalBatchesSerial = miniBatchesSamplesSerial.size();
@@ -139,3 +154,50 @@ TEST_F(ModelTestsFixture, ParallelBatchesMatchesSerial) {
     }
 }
 
+TEST_F(ModelTestsFixture, LinearForwardWorks) {
+    // For this test, need to set weights, biases, and output sizes
+    // along with input array.
+    // Weights array would be num_outputs x num_inputs = 2 x 3
+    // Input array would be num_inputs x num_samples = 3 x 3
+    unsigned int numInputsToLayer = 3;
+    unsigned int numInputSamples = 3;
+    unsigned int numOutputLayer = 2;
+    Model::LayerInfo layerInfo {
+        .weights = std::vector<float>(numOutputLayer * numInputsToLayer),
+        .biases = std::vector<float>(numOutputLayer),
+        .output = std::vector<float>(numOutputLayer * numInputSamples),
+        .activation = std::vector<float>(numOutputLayer * numInputSamples),
+        .numBatches = numInputSamples,
+        .numUnits = numOutputLayer,
+        .activationType = Model::ActivationType::ReLU
+    };
+    // Make sure linear forward works -- it's just multiplying by weights and adding bias values.
+    std::vector<float> input = std::vector<float>(numInputSamples * numInputsToLayer);
+    input[0] = 1.0f; input[1] = 2.0f; input[2] = 1.0f;
+    input[3] = 3.0f; input[4] = 2.0f; input[5] = 4.0f;
+    input[6] = 1.0f; input[7] = 3.0f; input[8] = 1.0f;
+
+    layerInfo.weights[0] = 1.0f; layerInfo.weights[1] = 2.0f; layerInfo.weights[2] = 3.0f;
+    layerInfo.weights[3] = 1.0f; layerInfo.weights[4] = 2.0f; layerInfo.weights[5] = 4.0f;
+    
+    layerInfo.biases[0] = 2.0f; layerInfo.biases[1] = 3.0f;
+
+    DoLinearForward(numInputSamples, numOutputLayer, input.data(),
+                    layerInfo, false);
+    
+    // product is:
+    // 10 15 12
+    // 11 18 13
+    // added with biases:
+    // 12 17 14
+    // 14 21 16
+    
+    std::vector<float> answer = {
+      12.0f, 17.0f, 14.0f,
+      14.0f, 21.0f, 16.0f
+    };
+    
+    for (unsigned int i = 0; i < 6; i++) {
+        EXPECT_FLOAT_EQ(answer[i], layerInfo.output[i]) << "Linear forward (serial) mismatch at index " << i;
+    }
+}

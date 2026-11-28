@@ -11,23 +11,26 @@
 #include "ThreadPool.h"
 #include "ImagesLoader.h"
 
-Model::Model(unsigned int numInputFeatures, const std::vector<unsigned int>& numUnitsPerLayer) {
-    if (numUnitsPerLayer.empty()) {
+Model::Model(unsigned int numInputFeatures, const std::vector<LayerProperties>& layerProperties) {
+    if (layerProperties.empty()) {
         throw std::invalid_argument("Model needs at least one layer.");
     }
     this->numInputFeatures = numInputFeatures;
-    this->numUnitsPerLayer = numUnitsPerLayer;
     
-    size_t numLayers = numUnitsPerLayer.size();
+    size_t numLayers = layerProperties.size();
     this->layers.resize(numLayers);
-    this->layers[0].weights.resize(numUnitsPerLayer[0] * numInputFeatures);
-    this->layers[0].biases.resize(numUnitsPerLayer[0]);
+    this->layers[0].numUnits = layerProperties[0].numUnits;
+    this->layers[0].activationType = layerProperties[0].activationType;
+    this->layers[0].weights.resize(layerProperties[0].numUnits * numInputFeatures);
+    this->layers[0].biases.resize(layerProperties[0].numUnits);
     // L0 x num_features
     for (size_t i = 1; i < numLayers; i++) {
         // L(i) x L(i - 1). Multiplies by input layer and produces
         // output layer.
-        this->layers[i].weights.resize(numUnitsPerLayer[i] * numUnitsPerLayer[i - 1]);
-        this->layers[i].biases.resize(numUnitsPerLayer[i]);
+        this->layers[i].weights.resize(layerProperties[i].numUnits * layerProperties[i - 1].numUnits);
+        this->layers[i].biases.resize(layerProperties[i].numUnits);
+        this->layers[i].numUnits = layerProperties[i].numUnits;
+        this->layers[i].activationType = layerProperties[i].activationType;
     }
 }
 
@@ -108,8 +111,8 @@ void Model::LModelForward(const std::vector<float>& batchX,
     
     for (size_t layerIndex = 0; layerIndex < numLayers; layerIndex++) {
         LinearActivationForward(layerIndex == 0 ? this->numInputFeatures :
-                                this->numUnitsPerLayer[layerIndex-1],
-                                this->numUnitsPerLayer[layerIndex],
+                                this->layers[layerIndex-1].numUnits,
+                                this->layers[layerIndex].numUnits,
                                 layerIndex == 0 ? batchX.data() : layers[layerIndex - 1].output.data(),
                                 Model::ActivationType::ReLU,
                                 this->layers[layerIndex],
@@ -178,8 +181,8 @@ void Model::LinearForward(unsigned int inputDim,
                         // go down a column of input, by skipping rows, each of size batch
                         // go down as a function of input index
                         input[inIndex * numBatches + batchIndex];
-                    total += outputLayer.biases[inIndex];
                 }
+                total += outputLayer.biases[outIndex];
                 // set final output
                 outputLayer.output[outIndex * numBatches + batchIndex] = total;
             }
@@ -299,17 +302,17 @@ void Model::CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
 
 void Model::InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed, bool parallel,
                                        size_t numBatches) {
-    size_t numLayers = numUnitsPerLayer.size();
+    size_t numLayers = layers.size();
     
     for (size_t i = 0; i < numLayers; i++) {
-        this->layers[i].output.resize(numBatches * this->numUnitsPerLayer[i]);
-        this->layers[i].activation.resize(numBatches * this->numUnitsPerLayer[i]);
+        this->layers[i].output.resize(numBatches * this->layers[i].numUnits);
+        this->layers[i].activation.resize(numBatches * this->layers[i].numUnits);
     }
 
     for (size_t i = 0; i < numLayers; i++) {
         // He initialization: normal noise scaled by sqrt(2 / fanIn), which keeps
         // the activation variance roughly steady as it passes through the layers.
-        size_t fanIn = (i == 0) ? numInputFeatures : numUnitsPerLayer[i - 1];
+        size_t fanIn = (i == 0) ? numInputFeatures : layers[i - 1].numUnits;
         float standardDeviation = std::sqrt(2.0f / static_cast<float>(fanIn));
         
         std::vector<float>& weights = layers[i].weights;

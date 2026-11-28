@@ -69,7 +69,12 @@ int main(int argc, char** argv) {
     loadMs = std::chrono::duration_cast<std::chrono::milliseconds>(loadEnd - loadStart).count();
     std::cout << "Done normalizing, it took: " << loadMs << "ms.\n";
     
-    std::vector<unsigned int> numUnitsPerLayer = {20, 7, 5, 1};
+    std::vector<Model::LayerProperties> numUnitsPerLayer = {
+        {20, Model::ActivationType::Sigmoid},
+        {7, Model::ActivationType::Sigmoid},
+        {5, Model::ActivationType::Sigmoid},
+        {1, Model::ActivationType::ReLU}
+    };
     Model model(trainingData.GetNumberOfFeaturesPerImage(), numUnitsPerLayer);
     Model::ModelParams modelParams {
        .learningRate = 0.0007f,
