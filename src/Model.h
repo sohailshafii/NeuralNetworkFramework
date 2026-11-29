@@ -70,18 +70,21 @@ private:
     
     void LModelForward(const std::vector<float>& batchX,
                        const ModelParams& modelParams,
+                       ThreadPool& threadPool,
                        bool parallel);
     void LinearActivationForward(unsigned int inputDim,
                                  unsigned int outputDim,
                                  const float* input,
                                  ActivationType activationType,
                                  LayerInfo& outputLayer,
+                                 ThreadPool& threadPool,
                                  bool parallel);
     
     void LinearForward(unsigned int inputDim,
                        unsigned int outputDim,
                        const float* input,
                        LayerInfo& outputLayer,
+                       ThreadPool& threadPool,
                        bool parallel);
 
     void CreateRandomMiniBatches(const ImagesLoader& imagesLoader,

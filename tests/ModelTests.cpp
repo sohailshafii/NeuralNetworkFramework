@@ -3,6 +3,8 @@
 #include <vector>
 #include <filesystem>
 #include <memory>
+#include <array>
+#include <tuple>
 
 #include "Model.h"
 #include "ThreadPool.h"
@@ -81,13 +83,68 @@ protected:
         
     }
     
-    void DoLinearForward(unsigned int numInputSamples, unsigned int numOutputLayer,
-                         float* data, Model::LayerInfo& layerInfo, bool parallel) {
-        modelInstance->LinearForward(numInputSamples,
+    void InitializeInputs(std::vector<float>& input,
+                          Model::LayerInfo& layerInfo,
+                          unsigned int& numInputSamples,
+                          unsigned int& numInputsToLayer,
+                          unsigned int& numOutputLayer,
+                          std::vector<float>& answerLinear) {
+        // For this test, need to set weights, biases, and output sizes
+        // along with input array.
+        // Weights array would be num_outputs x num_inputs = 2 x 3
+        // Input array would be num_inputs x num_samples = 3 x 4
+        numInputsToLayer = 3;
+        numInputSamples = 4;
+        numOutputLayer = 2;
+        layerInfo = Model::LayerInfo {
+            .weights = std::vector<float>(numOutputLayer * numInputsToLayer),
+            .biases = std::vector<float>(numOutputLayer),
+            .output = std::vector<float>(numOutputLayer * numInputSamples),
+            .activation = std::vector<float>(numOutputLayer * numInputSamples),
+            .numBatches = numInputSamples,
+            .numUnits = numOutputLayer,
+            .activationType = Model::ActivationType::ReLU
+        };
+        // Make sure linear forward works -- it's just multiplying by weights and adding bias values.
+        // the input and answer is prepared for testing
+        input.resize(numInputSamples * numInputsToLayer);
+        input[0] = 1.0f; input[1] = 2.0f; input[2] = 1.0f; input[3] = 2.0f;
+        input[4] = 3.0f; input[5] = 2.0f; input[6] = 4.0f; input[7] = 1.0f;
+        input[8] = 1.0f; input[9] = 3.0f; input[10] = 1.0f; input[11] = 3.0f;
+
+        layerInfo.weights[0] = 1.0f; layerInfo.weights[1] = 2.0f; layerInfo.weights[2] = 3.0f;
+        layerInfo.weights[3] = 1.0f; layerInfo.weights[4] = 2.0f; layerInfo.weights[5] = 4.0f;
+        
+        layerInfo.biases[0] = -17.0f; layerInfo.biases[1] = 3.0f;
+        
+        // product for linear forward is:
+        // 10 15 12 13
+        // 11 18 13 16
+        // added with biases:
+        // -7 -2 -5 -4
+        // 14 21 16 19
+        answerLinear = {
+          -7.0f, -2.0f, -5.0f, -4.0f,
+          14.0f, 21.0f, 16.0f, 19.0f
+        };
+    }
+    
+    void DoLinearForward(unsigned int inputDim, unsigned int numOutputLayer,
+                         float* data, Model::LayerInfo& layerInfo, ThreadPool& threadPool, bool parallel) {
+        modelInstance->LinearForward(inputDim,
                                      numOutputLayer,
                                      data,
                                      layerInfo,
-                                     false);
+                                     threadPool,
+                                     parallel);
+    }
+    
+    void DoLinearActivationForward(unsigned int inputDim, unsigned int numOutputLayer,
+                                   float* data, Model::LayerInfo& layerInfo, ThreadPool& threadPool, bool parallel,
+                                   Model::ActivationType activationType) {
+        modelInstance->LinearActivationForward(inputDim, numOutputLayer,
+                                               data, activationType, layerInfo,
+                                               threadPool, parallel);
     }
 
     void TearDown() override {
@@ -155,49 +212,82 @@ TEST_F(ModelTestsFixture, ParallelBatchesMatchesSerial) {
 }
 
 TEST_F(ModelTestsFixture, LinearForwardWorks) {
-    // For this test, need to set weights, biases, and output sizes
-    // along with input array.
-    // Weights array would be num_outputs x num_inputs = 2 x 3
-    // Input array would be num_inputs x num_samples = 3 x 3
-    unsigned int numInputsToLayer = 3;
-    unsigned int numInputSamples = 3;
-    unsigned int numOutputLayer = 2;
-    Model::LayerInfo layerInfo {
-        .weights = std::vector<float>(numOutputLayer * numInputsToLayer),
-        .biases = std::vector<float>(numOutputLayer),
-        .output = std::vector<float>(numOutputLayer * numInputSamples),
-        .activation = std::vector<float>(numOutputLayer * numInputSamples),
-        .numBatches = numInputSamples,
-        .numUnits = numOutputLayer,
-        .activationType = Model::ActivationType::ReLU
-    };
-    // Make sure linear forward works -- it's just multiplying by weights and adding bias values.
-    std::vector<float> input = std::vector<float>(numInputSamples * numInputsToLayer);
-    input[0] = 1.0f; input[1] = 2.0f; input[2] = 1.0f;
-    input[3] = 3.0f; input[4] = 2.0f; input[5] = 4.0f;
-    input[6] = 1.0f; input[7] = 3.0f; input[8] = 1.0f;
+    std::vector<float> input;
+    Model::LayerInfo layerInfo;
+    unsigned int numInputSamples;
+    unsigned int numInputsToLayer;
+    unsigned int numOutputLayer;
+    std::vector<float> answer;
 
-    layerInfo.weights[0] = 1.0f; layerInfo.weights[1] = 2.0f; layerInfo.weights[2] = 3.0f;
-    layerInfo.weights[3] = 1.0f; layerInfo.weights[4] = 2.0f; layerInfo.weights[5] = 4.0f;
-    
-    layerInfo.biases[0] = 2.0f; layerInfo.biases[1] = 3.0f;
+    ThreadPool pool(4);
+    InitializeInputs(input, layerInfo, numInputSamples,
+                     numInputsToLayer, numOutputLayer, answer);
+    DoLinearForward(numInputsToLayer, numOutputLayer, input.data(), layerInfo, pool, false);
 
-    DoLinearForward(numInputSamples, numOutputLayer, input.data(),
-                    layerInfo, false);
-    
-    // product is:
-    // 10 15 12
-    // 11 18 13
-    // added with biases:
-    // 12 17 14
-    // 14 21 16
-    
-    std::vector<float> answer = {
-      12.0f, 17.0f, 14.0f,
-      14.0f, 21.0f, 16.0f
-    };
-    
-    for (unsigned int i = 0; i < 6; i++) {
+    ASSERT_EQ(answer.size(), layerInfo.output.size());
+    for (unsigned int i = 0; i < answer.size(); i++) {
         EXPECT_FLOAT_EQ(answer[i], layerInfo.output[i]) << "Linear forward (serial) mismatch at index " << i;
+    }
+    
+    InitializeInputs(input, layerInfo, numInputSamples,
+                     numInputsToLayer, numOutputLayer, answer);
+    DoLinearForward(numInputsToLayer, numOutputLayer, input.data(), layerInfo, pool, true);
+    ASSERT_EQ(answer.size(), layerInfo.output.size());
+    for (unsigned int i = 0; i < answer.size(); i++) {
+        EXPECT_FLOAT_EQ(answer[i], layerInfo.output[i]) << "Linear forward (parallel) mismatch at index " << i;
+    }
+}
+
+TEST_F(ModelTestsFixture, LinearActivationWorks) {
+    std::vector<float> input;
+    Model::LayerInfo layerInfo;
+    unsigned int numInputSamples;
+    unsigned int numInputsToLayer;
+    unsigned int numOutputLayer;
+    std::vector<float> answer;
+    ThreadPool pool(4);
+
+    std::function<float(float)> activation;
+    std::array<std::tuple<Model::ActivationType, std::function<float(float)>>, 2> activations {
+        {
+            {
+                Model::ActivationType::Sigmoid,
+                [] (float input) {
+                    return 1.0f / (1.0f + std::exp(-input));
+                }
+            },
+            {
+                Model::ActivationType::ReLU,
+                [] (float input) {
+                    return std::max(0.0f, input);
+                }
+            }
+        }
+    };
+    
+    for (const auto& activationTuple : activations) {
+        InitializeInputs(input, layerInfo, numInputSamples,
+                         numInputsToLayer, numOutputLayer, answer);
+        DoLinearActivationForward(numInputsToLayer, numOutputLayer,
+                                  input.data(), layerInfo, pool, false,
+                                  std::get<0>(activationTuple));
+        ASSERT_EQ(answer.size(), layerInfo.output.size());
+        const std::function<float(float)>& activation = std::get<1>(activationTuple);
+        for (unsigned int i = 0; i < answer.size(); i++) {
+            answer[i] = activation(answer[i]);
+            EXPECT_FLOAT_EQ(answer[i], layerInfo.activation[i]) << "Linear activation forward (serial) mismatch at index " << i;
+        }
+        
+        
+        InitializeInputs(input, layerInfo, numInputSamples,
+                         numInputsToLayer, numOutputLayer, answer);
+        DoLinearActivationForward(numInputsToLayer, numOutputLayer,
+                                  input.data(), layerInfo, pool, true,
+                                  std::get<0>(activationTuple));
+        ASSERT_EQ(answer.size(), layerInfo.output.size());
+        for (unsigned int i = 0; i < answer.size(); i++) {
+            answer[i] = activation(answer[i]);
+            EXPECT_FLOAT_EQ(answer[i], layerInfo.activation[i]) << "Linear activation forward (parallel) mismatch at index " << i;
+        }
     }
 }

@@ -76,7 +76,7 @@ void Model::Train(const ImagesLoader& imagesLoader,
             const auto& miniBatchX = miniBatches[batchIndex].miniBatchX;
             const auto& miniBatchY = miniBatches[batchIndex].miniBatchY;
             
-            // TODO forward prop
+            LModelForward(miniBatchX, modelParams, threadPool, parallel);
             
             // TODO compute cost
             
@@ -100,6 +100,7 @@ void Model::Train(const ImagesLoader& imagesLoader,
 
 void Model::LModelForward(const std::vector<float>& batchX,
                           const ModelParams& modelParams,
+                          ThreadPool& threadPool,
                           bool parallel) {
     size_t numLayers = layers.size();
     
@@ -116,6 +117,7 @@ void Model::LModelForward(const std::vector<float>& batchX,
                                 layerIndex == 0 ? batchX.data() : layers[layerIndex - 1].output.data(),
                                 Model::ActivationType::ReLU,
                                 this->layers[layerIndex],
+                                threadPool,
                                 parallel);
     }
 }
@@ -125,8 +127,10 @@ void Model::LinearActivationForward(unsigned int inputDim,
                                     const float* input,
                                     ActivationType activationType,
                                     LayerInfo& outputLayer,
+                                    ThreadPool& threadPool,
                                     bool parallel) {
-    LinearForward(inputDim, outputDim, input, outputLayer, parallel);
+    LinearForward(inputDim, outputDim, input, outputLayer,
+                  threadPool, parallel);
     
     // output dims would be output_dims x num_batch_samples
     std::function<float(float)> activation;
@@ -140,11 +144,17 @@ void Model::LinearActivationForward(unsigned int inputDim,
         };
     }
     
+    unsigned int numValuesOut = outputDim * outputLayer.numBatches;
     if (parallel) {
-        // TODO
+        auto batchWorker = [&activation, &outputLayer]
+                            (size_t batchBeginIndex, size_t batchEndIndex) {
+            for (size_t i = batchBeginIndex; i < batchEndIndex; i++) {
+                outputLayer.activation[i] = activation(outputLayer.output[i]);
+            }
+        };
+        threadPool.ParallelFor(numValuesOut, batchWorker);
     }
     else {
-        unsigned int numValuesOut = inputDim * outputDim;
         for (unsigned int i = 0; i < numValuesOut; i++) {
             outputLayer.activation[i] = activation(outputLayer.output[i]);
         }
@@ -155,6 +165,7 @@ void Model::LinearForward(unsigned int inputDim,
                           unsigned int outputDim,
                           const float* input,
                           LayerInfo& outputLayer,
+                          ThreadPool& threadPool,
                           bool parallel) {
     // Computes W*X + b
     // input is input_dims x num_batch_samples
@@ -164,7 +175,31 @@ void Model::LinearForward(unsigned int inputDim,
     unsigned int numBatches = outputLayer.numBatches;
     // assume row order
     if (parallel) {
-        // TODO
+        // note that split across batches, but this might not be the best way
+        auto batchWorker = [outputDim, inputDim, numBatches, input,
+                            &outputLayer](size_t sampleBatchBegin, size_t sampleBatchEnd) {
+            // rows for output
+            for (unsigned int outIndex = 0; outIndex < outputDim; outIndex++) {
+                // columns for output
+                for (size_t batchIndex = sampleBatchBegin; batchIndex < sampleBatchEnd; batchIndex++) {
+                    float total = 0.0f;
+                    // when computing output, go along input dimension
+                    for (unsigned int inIndex = 0; inIndex < inputDim; inIndex++) {
+                        total +=
+                            // weights: go across a row of weights, as a function of input index
+                            // the row is picked by out index
+                            outputLayer.weights[outIndex * inputDim + inIndex] *
+                            // go down a column of input, by skipping rows, each of size batch
+                            // go down as a function of input index
+                            input[inIndex * numBatches + batchIndex];
+                    }
+                    total += outputLayer.biases[outIndex];
+                    // set final output
+                    outputLayer.output[outIndex * numBatches + batchIndex] = total;
+                }
+            }
+        };
+        threadPool.ParallelFor(numBatches, batchWorker);
     }
     else {
         // rows for output
