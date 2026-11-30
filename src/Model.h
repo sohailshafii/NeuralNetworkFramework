@@ -53,7 +53,7 @@ public:
         std::vector<float> biases;
         std::vector<float> output;
         std::vector<float> activation;
-        unsigned int numBatches;
+        size_t numBatches;
         unsigned int numUnits;
         ActivationType activationType;
     } LayerInfo;
@@ -69,7 +69,10 @@ private:
     } MiniBatch;
     
     float ComputeCost(const std::vector<float> &predictions,
-                      const std::vector<float> &labels);
+                      const std::vector<float> &labels,
+                      size_t numBatches,
+                      ThreadPool& threadPool,
+                      bool parallel);
     
     void LModelForward(const std::vector<float>& batchX,
                        const ModelParams& modelParams,

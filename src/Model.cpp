@@ -78,8 +78,12 @@ void Model::Train(const ImagesLoader& imagesLoader,
             
             LModelForward(miniBatchX, modelParams, threadPool, parallel);
             
-            unsigned int numLayers = this->layers.size();
-            costTotal += ComputeCost(this->layers[numLayers - 1], miniBatchY);
+            size_t numLayers = this->layers.size();
+            costTotal += ComputeCost(this->layers[numLayers - 1].activation, miniBatchY,
+                                     // pass number of batches here -- can be undersized for last batch
+                                     // since batch size might not fit evently into samples
+                                     miniBatchX.size() / numInputFeatures,
+                                     threadPool, parallel);
             
             // TODO backwards prop
             
@@ -100,10 +104,30 @@ void Model::Train(const ImagesLoader& imagesLoader,
 }
 
 float Model::ComputeCost(const std::vector<float> &predictions,
-                         const std::vector<float> &labels) {
-    //m = Y.shape[1]
-    float numSamples = predictions.size();
+                         const std::vector<float> &labels,
+                         size_t numBatches,
+                         ThreadPool& threadPool,
+                         bool parallel) {
+    // Use labels size here -- we might have a bunch of mini batches where the last
+    // batch is smaller than expected. predictions would be sized assuming all items are
+    // sized to mini batches
+    size_t numSamples = labels.size();
 
+    if (parallel) {
+        
+    }
+    else {
+        float cost = 0.0f;
+        // TODO: log predictions
+        for (size_t i = 0; i < numSamples; i++) {
+            
+        }
+        // TODO: log of 1 - predictions
+        // TODO: -dot(Y, log pred)
+        // TODO: -dot(1-Y, log 1 - pred)
+        // TODO: add both dots, than 1/m
+    }
+    
     //# Compute loss from aL and y.
     //cost = (1./m) *(-np.dot(Y, np.log(AL).T) - np.dot(1-Y, np.log(1-AL).T)
 }
@@ -120,8 +144,10 @@ void Model::LModelForward(const std::vector<float>& batchX,
     // b) b is num_input_dim
     // output dimension for activation would be num_output_dim x num_samples (num batches here)
     for (size_t layerIndex = 0; layerIndex < numLayers; layerIndex++) {
+        // need to specify the num batches per layer -- each batch is the
+        // number_of_batches x num_input_features_per_image, so the number of batches
+        // so dividing by input features recovers the number of batches
         this->layers[layerIndex].numBatches = batchX.size() / numInputFeatures;
-        // TODO: forward previous layer
         LinearActivationForward(layerIndex == 0 ? this->numInputFeatures :
                                 this->layers[layerIndex-1].numUnits,
                                 this->layers[layerIndex].numUnits,
@@ -155,7 +181,7 @@ void Model::LinearActivationForward(unsigned int inputDim,
         };
     }
     
-    unsigned int numValuesOut = outputDim * outputLayer.numBatches;
+    size_t numValuesOut = outputDim * outputLayer.numBatches;
     if (parallel) {
         auto batchWorker = [&activation, &outputLayer]
                             (size_t batchBeginIndex, size_t batchEndIndex) {
@@ -183,7 +209,7 @@ void Model::LinearForward(unsigned int inputDim,
     // weights are ouput_dims x input_dims, biases are output_dims x 1
     // output dims would be output_dims x num_batch_samples
     
-    unsigned int numBatches = outputLayer.numBatches;
+    size_t numBatches = outputLayer.numBatches;
     // assume row order
     if (parallel) {
         // note that split across batches, but this might not be the best way
