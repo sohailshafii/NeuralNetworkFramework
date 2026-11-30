@@ -68,6 +68,9 @@ private:
         std::vector<float> miniBatchY;
     } MiniBatch;
     
+    float ComputeCost(const std::vector<float> &predictions,
+                      const std::vector<float> &labels);
+    
     void LModelForward(const std::vector<float>& batchX,
                        const ModelParams& modelParams,
                        ThreadPool& threadPool,
@@ -95,7 +98,7 @@ private:
                                  unsigned int seed = 0);
     
     void InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed, bool parallel,
-                                    size_t numBatches);
+                                    size_t miniBatchSize);
     
     friend class ModelTestsFixture;
 };

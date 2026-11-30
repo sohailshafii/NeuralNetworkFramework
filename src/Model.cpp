@@ -78,7 +78,8 @@ void Model::Train(const ImagesLoader& imagesLoader,
             
             LModelForward(miniBatchX, modelParams, threadPool, parallel);
             
-            // TODO compute cost
+            unsigned int numLayers = this->layers.size();
+            costTotal += ComputeCost(this->layers[numLayers - 1], miniBatchY);
             
             // TODO backwards prop
             
@@ -98,6 +99,15 @@ void Model::Train(const ImagesLoader& imagesLoader,
     // TODO: set params and final cost
 }
 
+float Model::ComputeCost(const std::vector<float> &predictions,
+                         const std::vector<float> &labels) {
+    //m = Y.shape[1]
+    float numSamples = predictions.size();
+
+    //# Compute loss from aL and y.
+    //cost = (1./m) *(-np.dot(Y, np.log(AL).T) - np.dot(1-Y, np.log(1-AL).T)
+}
+
 void Model::LModelForward(const std::vector<float>& batchX,
                           const ModelParams& modelParams,
                           ThreadPool& threadPool,
@@ -109,12 +119,13 @@ void Model::LModelForward(const std::vector<float>& batchX,
     // a) the weight dimension would be num_output_dim x num_input_dim
     // b) b is num_input_dim
     // output dimension for activation would be num_output_dim x num_samples (num batches here)
-    
     for (size_t layerIndex = 0; layerIndex < numLayers; layerIndex++) {
+        this->layers[layerIndex].numBatches = batchX.size() / numInputFeatures;
+        // TODO: forward previous layer
         LinearActivationForward(layerIndex == 0 ? this->numInputFeatures :
                                 this->layers[layerIndex-1].numUnits,
                                 this->layers[layerIndex].numUnits,
-                                layerIndex == 0 ? batchX.data() : layers[layerIndex - 1].output.data(),
+                                layerIndex == 0 ? batchX.data() : layers[layerIndex - 1].activation.data(),
                                 Model::ActivationType::ReLU,
                                 this->layers[layerIndex],
                                 threadPool,
@@ -336,12 +347,12 @@ void Model::CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
 }
 
 void Model::InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed, bool parallel,
-                                       size_t numBatches) {
+                                       size_t miniBatchSize) {
     size_t numLayers = layers.size();
     
     for (size_t i = 0; i < numLayers; i++) {
-        this->layers[i].output.resize(numBatches * this->layers[i].numUnits);
-        this->layers[i].activation.resize(numBatches * this->layers[i].numUnits);
+        this->layers[i].output.resize(miniBatchSize * this->layers[i].numUnits);
+        this->layers[i].activation.resize(miniBatchSize * this->layers[i].numUnits);
     }
 
     for (size_t i = 0; i < numLayers; i++) {
