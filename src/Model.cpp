@@ -126,7 +126,7 @@ void Model::LModelForward(const std::vector<float>& batchX,
                                 this->layers[layerIndex-1].numUnits,
                                 this->layers[layerIndex].numUnits,
                                 layerIndex == 0 ? batchX.data() : layers[layerIndex - 1].activation.data(),
-                                Model::ActivationType::ReLU,
+                                this->layers[layerIndex].activationType,
                                 this->layers[layerIndex],
                                 threadPool,
                                 parallel);
