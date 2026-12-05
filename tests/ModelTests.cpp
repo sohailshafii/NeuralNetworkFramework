@@ -146,6 +146,14 @@ protected:
                                                data, activationType, layerInfo,
                                                threadPool, parallel);
     }
+    
+    float ComputeCost(const std::vector<float>& predictions,
+                      const std::vector<float>& labels,
+                      size_t numBatches,
+                      ThreadPool& threadPool,
+                      bool parallel) {
+        return modelInstance->ComputeCost(labels, predictions, numBatches, threadPool, parallel);
+    }
 
     void TearDown() override {
     }
@@ -170,21 +178,6 @@ TEST_F(ModelTestsFixture, ParallelBatchesMatchesSerial) {
            
        .optimizer = Model::Optimizer::GradientDescent
     };
-    auto trainStart = std::chrono::steady_clock::now();
-    /*model.Train(trainingData, pool,
-                modelParams,
-                trainingArgs.runParallel);*/
-   /* const ImagesLoader& imagesLoader,
-                      ThreadPool& threadPool,
-                      const ModelParams& modelParams,
-                      bool parallel, unsigned int seed*/
-    
-    /*CreateRandomMiniBatches(const ImagesLoader& imagesLoader,
-     std::vector<MiniBatch>& miniBatches,
-     ThreadPool& threadPool,
-     unsigned int miniBatchSize,
-     bool parallel,
-     unsigned int seed)*/
     std::vector<std::vector<float>> miniBatchesSamplesSerial, miniBatchesOutSerial;
     std::vector<std::vector<float>> miniBatchesSamplesParallel, minBatchesOutParallel;
     CreateRandomMiniBatches(*modelInstance, miniBatchesSamplesSerial,
@@ -290,4 +283,21 @@ TEST_F(ModelTestsFixture, LinearActivationWorks) {
             EXPECT_FLOAT_EQ(answer[i], layerInfo.activation[i]) << "Linear activation forward (parallel) mismatch at index " << i;
         }
     }
+}
+
+TEST_F(ModelTestsFixture, CostFunctionWorks) {
+    ThreadPool pool(4);
+    std::vector<float> labels = {0.0f, 1.0f};
+    std::vector<float> predictions = {0.99f, 0.99f};
+    float computedCost = ComputeCost(labels, predictions, 2, pool, false);
+    EXPECT_NEAR(computedCost, 2.3076103f, 1e-2);
+}
+
+TEST_F(ModelTestsFixture, CostFunctionParallelWorks) {
+    ThreadPool pool(4);
+    std::vector<float> labels = {0.0f, 1.0f};
+    std::vector<float> predictions = {0.99f, 0.99f};
+    float computedCostSerial = ComputeCost(labels, predictions, 2, pool, false);
+    float computedCostParallel = ComputeCost(labels, predictions, 2, pool, true);
+    EXPECT_NEAR(computedCostSerial, computedCostParallel, 1e-2);
 }

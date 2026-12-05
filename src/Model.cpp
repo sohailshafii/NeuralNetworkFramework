@@ -85,7 +85,7 @@ void Model::Train(const ImagesLoader& imagesLoader,
                                      miniBatchX.size() / numInputFeatures,
                                      threadPool, parallel);
             
-            // TODO backwards prop
+            // TODO backwards prop, also make sure to prevent log of zero values here
             
             // TODO update params
         }
@@ -108,28 +108,46 @@ float Model::ComputeCost(const std::vector<float> &predictions,
                          size_t numBatches,
                          ThreadPool& threadPool,
                          bool parallel) {
-    // Use labels size here -- we might have a bunch of mini batches where the last
-    // batch is smaller than expected. predictions would be sized assuming all items are
-    // sized to mini batches
+    // IMPORTANT: Use labels size here for size -- we might have a bunch of mini batches
+    // where the last batch is smaller than expected. predictions would be sized assuming
+    // all items are sized to each mini batch size!
     size_t numSamples = labels.size();
 
+    // In Python, the function would be:
+    // cost = (1./m) *(-np.dot(Y, np.log(AL).T) - np.dot(1-Y, np.log(1-AL).T))
+    // So we convert that to C++ here.
+    float cost = 0.0f;
+    float labelsDotLogPred = 0.0f;
+    float oneMinusDotProduct = 0.0f;
     if (parallel) {
-        
+        std::vector<float> normalDotVec(numSamples), oneMinusDotVec(numSamples);
+        auto batchWorker = [&normalDotVec, &oneMinusDotVec, &labels, &predictions]
+            (size_t sampleBegin, size_t sampleEnd) {
+            for (size_t i = sampleBegin; i < sampleEnd; i++) {
+                // An example 0 or 1 would cause issues when log(val) or log(1.0 - val) is computed
+                // so clamp!
+                float predictionSafeClamp = std::clamp(predictions[i], 0.001f, 0.999f);
+                normalDotVec[i] = labels[i] * log(predictionSafeClamp);
+                oneMinusDotVec[i] = (1.0f - labels[i]) * log(1.0f - predictionSafeClamp);
+            }
+        };
+        threadPool.ParallelFor(numSamples, batchWorker);
+        for (size_t i = 0; i < numSamples; i++) {
+            labelsDotLogPred += normalDotVec[i];
+            oneMinusDotProduct += oneMinusDotVec[i];
+        }
     }
     else {
-        float cost = 0.0f;
-        // TODO: log predictions
         for (size_t i = 0; i < numSamples; i++) {
-            
+            float predictionSafeClamp = std::clamp(predictions[i], 0.001f, 0.999f);
+            labelsDotLogPred += labels[i] * log(predictionSafeClamp);
+            oneMinusDotProduct += (1.0f - labels[i]) * log(1.0f - predictionSafeClamp);
         }
-        // TODO: log of 1 - predictions
-        // TODO: -dot(Y, log pred)
-        // TODO: -dot(1-Y, log 1 - pred)
-        // TODO: add both dots, than 1/m
     }
     
-    //# Compute loss from aL and y.
-    //cost = (1./m) *(-np.dot(Y, np.log(AL).T) - np.dot(1-Y, np.log(1-AL).T)
+    float sum = -labelsDotLogPred - oneMinusDotProduct;
+    cost = (1.0f/numSamples) * sum;
+    return cost;
 }
 
 void Model::LModelForward(const std::vector<float>& batchX,
@@ -193,6 +211,8 @@ void Model::LinearActivationForward(unsigned int inputDim,
     }
     else {
         for (unsigned int i = 0; i < numValuesOut; i++) {
+            // TODO: careful with values exactly zero -- when input into binary cross-entropy
+            // equation, you will get log of zero! Same goes for exactly 1.0!
             outputLayer.activation[i] = activation(outputLayer.output[i]);
         }
     }
