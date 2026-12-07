@@ -23,6 +23,8 @@ Model::Model(unsigned int numInputFeatures, const std::vector<LayerProperties>& 
     this->layers[0].activationType = layerProperties[0].activationType;
     this->layers[0].weights.resize(layerProperties[0].numUnits * numInputFeatures);
     this->layers[0].biases.resize(layerProperties[0].numUnits);
+    this->layers[0].dW.resize(layerProperties[0].numUnits * numInputFeatures);
+    this->layers[0].dB.resize(layerProperties[0].numUnits);
     // L0 x num_features
     for (size_t i = 1; i < numLayers; i++) {
         // L(i) x L(i - 1). Multiplies by input layer and produces
@@ -31,6 +33,8 @@ Model::Model(unsigned int numInputFeatures, const std::vector<LayerProperties>& 
         this->layers[i].biases.resize(layerProperties[i].numUnits);
         this->layers[i].numUnits = layerProperties[i].numUnits;
         this->layers[i].activationType = layerProperties[i].activationType;
+        this->layers[i].dW.resize(layerProperties[i].numUnits * numInputFeatures);
+        this->layers[i].dB.resize(layerProperties[i].numUnits);
     }
 }
 
@@ -76,7 +80,7 @@ void Model::Train(const ImagesLoader& imagesLoader,
             const auto& miniBatchX = miniBatches[batchIndex].miniBatchX;
             const auto& miniBatchY = miniBatches[batchIndex].miniBatchY;
             
-            LModelForward(miniBatchX, modelParams, threadPool, parallel);
+            LayeredModelForward(miniBatchX, modelParams, threadPool, parallel);
             
             size_t numLayers = this->layers.size();
             costTotal += ComputeCost(this->layers[numLayers - 1].activation, miniBatchY,
@@ -103,6 +107,89 @@ void Model::Train(const ImagesLoader& imagesLoader,
     // TODO: set params and final cost
 }
 
+void Model::LayeredBackwardPropagation(const std::vector<float> &predictions,
+                                       const std::vector<float> &labels,
+                                       ThreadPool& threadPool,
+                                       bool parallel) {
+    size_t numLayers = layers.size();
+    
+    // TODO: validate all code here before running
+    // IMPORTANT: Use labels size here for size -- we might have a bunch of mini batches
+    // where the last batch is smaller than expected. predictions would be sized assuming
+    // all items are sized to each mini batch size!
+    size_t numSamples = labels.size();
+    std::vector<float> derivLastLayer(numSamples);
+    //  derivLayerL = - (np.divide(labels, predictions) - np.divide(1 - labels, 1 - predictions))
+    if (parallel) {
+        // TODO
+    }
+    else {
+        for (unsigned int i = 0; i < numSamples; i++) {
+            float clampedPrediction = SafeClampValue(predictions[i]);
+            derivLastLayer[i] = - labels[i]/clampedPrediction + (1.0f - labels[i])/(1.0f - clampedPrediction);
+        }
+    }
+    
+    // compute derivatives to layer before last
+    memcpy(this->layers[numLayers - 1].dActivation.data(), derivLastLayer.data(),
+           derivLastLayer.size() * sizeof(float));
+    // use dA of last layer to compute
+    // dA of previous layer
+    // dW of last layer
+    // db of last layer
+    LinearActivationBackward(this->layers[numLayers - 1], this->layers[numLayers],
+                             threadPool, parallel);
+    
+    for (size_t layerIndex = numLayers - 2; layerIndex >= 0; layerIndex--) {
+        // use derivative dA from next layer to compute:
+        // dA of current layer
+        // dW of next layer
+        // db of next layer
+        LinearActivationBackward(this->layers[layerIndex], this->layers[layerIndex + 1],
+                                 threadPool, parallel);
+    }
+}
+
+void Model::LinearActivationBackward(LayerInfo& currentLayer,
+                                     LayerInfo& nextLayer,
+                                     ThreadPool& threadPool,
+                                     bool parallel) {
+    // NOTE: activation is based on next layer
+    if (currentLayer.activationType == Model::ActivationType::Sigmoid) {
+        // TODO call sigmoid here
+    }
+    else {
+        // TODO call relu deriv here
+    }
+}
+
+void Model::ComputeDZReLU(const std::vector<float>& dA,
+                          std::vector<float>& dZ,
+                          std::vector<float>& Z,
+                          ThreadPool& threadPool,
+                          bool parallel) {
+    // TODO: parallelize
+    for(size_t i = 0; i < dZ.size(); i++) {
+        dZ[i] = dA[i];
+        // set to zero if z is <= 0
+        if (Z[i] <= 0.0f) {
+            dZ[i] = 0.0f;
+        }
+    }
+}
+
+void Model::ComputeDZSigmoid(const std::vector<float>& dA,
+                             const std::vector<float>& Z,
+                             std::vector<float>& dZ,
+                             ThreadPool& threadPool,
+                             bool parallel) {
+    // TODO: parallelize
+    for(size_t i = 0; i < Z.size(); i++) {
+        float sVal = 1.0f / (1.0f + exp(-Z[i]));
+        dZ[i] = dA[i] * sVal * (1.0f - sVal);
+    }
+}
+
 float Model::ComputeCost(const std::vector<float> &predictions,
                          const std::vector<float> &labels,
                          size_t numBatches,
@@ -114,14 +201,14 @@ float Model::ComputeCost(const std::vector<float> &predictions,
     size_t numSamples = labels.size();
 
     // In Python, the function would be:
-    // cost = (1./m) *(-np.dot(Y, np.log(AL).T) - np.dot(1-Y, np.log(1-AL).T))
+    // cost = (1./m) *(-np.dot(labels, np.log(predictions).T) - np.dot(1-labels, np.log(1-predictions).T))
     // So we convert that to C++ here.
     float cost = 0.0f;
     float labelsDotLogPred = 0.0f;
     float oneMinusDotProduct = 0.0f;
     if (parallel) {
         std::vector<float> normalDotVec(numSamples), oneMinusDotVec(numSamples);
-        auto batchWorker = [&normalDotVec, &oneMinusDotVec, &labels, &predictions]
+        auto batchWorker = [&normalDotVec, &oneMinusDotVec, &labels, &predictions, this]
             (size_t sampleBegin, size_t sampleEnd) {
             for (size_t i = sampleBegin; i < sampleEnd; i++) {
                 // An example 0 or 1 would cause issues when log(val) or log(1.0 - val) is computed
@@ -139,7 +226,7 @@ float Model::ComputeCost(const std::vector<float> &predictions,
     }
     else {
         for (size_t i = 0; i < numSamples; i++) {
-            float predictionSafeClamp = std::clamp(predictions[i], 0.001f, 0.999f);
+            float predictionSafeClamp = SafeClampValue(predictions[i]);
             labelsDotLogPred += labels[i] * log(predictionSafeClamp);
             oneMinusDotProduct += (1.0f - labels[i]) * log(1.0f - predictionSafeClamp);
         }
@@ -150,10 +237,10 @@ float Model::ComputeCost(const std::vector<float> &predictions,
     return cost;
 }
 
-void Model::LModelForward(const std::vector<float>& batchX,
-                          const ModelParams& modelParams,
-                          ThreadPool& threadPool,
-                          bool parallel) {
+void Model::LayeredModelForward(const std::vector<float>& batchX,
+                                const ModelParams& modelParams,
+                                ThreadPool& threadPool,
+                                bool parallel) {
     size_t numLayers = layers.size();
     
     // each batch (X) is num_parameters x num_samples_per_batch
@@ -399,6 +486,7 @@ void Model::InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed
     for (size_t i = 0; i < numLayers; i++) {
         this->layers[i].output.resize(miniBatchSize * this->layers[i].numUnits);
         this->layers[i].activation.resize(miniBatchSize * this->layers[i].numUnits);
+        this->layers[i].dActivation.resize(miniBatchSize * this->layers[i].numUnits);
     }
 
     for (size_t i = 0; i < numLayers; i++) {

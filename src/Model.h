@@ -53,6 +53,11 @@ public:
         std::vector<float> biases;
         std::vector<float> output;
         std::vector<float> activation;
+        
+        std::vector<float> dW;
+        std::vector<float> dB;
+        std::vector<float> dActivation;
+        
         size_t numBatches;
         unsigned int numUnits;
         ActivationType activationType;
@@ -68,16 +73,38 @@ private:
         std::vector<float> miniBatchY;
     } MiniBatch;
     
+    void LayeredBackwardPropagation(const std::vector<float> &predictions,
+                                    const std::vector<float> &labels,
+                                    ThreadPool& threadPool,
+                                    bool parallel);
+    
+    void LinearActivationBackward(LayerInfo& currentLayer,
+                                  LayerInfo& nextLayer,
+                                  ThreadPool& threadPool,
+                                  bool parallel);
+    
+    void ComputeDZReLU(const std::vector<float>& dA,
+                       std::vector<float>& dZ,
+                       std::vector<float>& Z,
+                       ThreadPool& threadPool,
+                       bool parallel);
+    
+    void ComputeDZSigmoid(const std::vector<float>& dA,
+                          const std::vector<float>& Z,
+                          std::vector<float>& dZ,
+                          ThreadPool& threadPool,
+                          bool parallel);
+    
     float ComputeCost(const std::vector<float> &predictions,
                       const std::vector<float> &labels,
                       size_t numBatches,
                       ThreadPool& threadPool,
                       bool parallel);
     
-    void LModelForward(const std::vector<float>& batchX,
-                       const ModelParams& modelParams,
-                       ThreadPool& threadPool,
-                       bool parallel);
+    void LayeredModelForward(const std::vector<float>& batchX,
+                             const ModelParams& modelParams,
+                             ThreadPool& threadPool,
+                             bool parallel);
     void LinearActivationForward(unsigned int inputDim,
                                  unsigned int outputDim,
                                  const float* input,
@@ -102,6 +129,16 @@ private:
     
     void InitializeWeightsAndBiases(ThreadPool& threadPool, unsigned int seed, bool parallel,
                                     size_t miniBatchSize);
+    
+    float SafeClampValue(float input) const {
+        if (input < 0.00001f) {
+            return 0.00001f;
+        }
+        if (input > 0.9999f) {
+            return 0.9999f;
+        }
+        return input;
+    }
     
     friend class ModelTestsFixture;
 };
